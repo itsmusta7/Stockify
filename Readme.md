@@ -28,18 +28,21 @@
 ## Screenshots
 
 ### Dashboard
-![Dashboard](screenshots/dashboard.png)
+![Dashboard](screenshots/Dashboard.PNG)
 
 ### Products & Inventory
-![Products](screenshots/products.png)
-![Inventory](screenshots/inventory.png)
+![Products](screenshots/Droducts.PNG)
+![Inventory](screenshots/Inventory.PNG)
 
 ### Sales & Reports
-![Sales](screenshots/sales.png)
-![Reports](screenshots/reports.png)
+![Sales](screenshots/Sales.PNG)
+![Reports](screenshots/Reports.PNG)
 
 ### Settings
-![Settings](screenshots/settings.png)
+![Daily Closing](screenshots/DailyClosing.PNG)
+
+### Settings
+![Settings](screenshots/Settings.PNG)
 
 ---
 
