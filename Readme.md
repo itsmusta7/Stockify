@@ -31,14 +31,17 @@
 ![Dashboard](screenshots/Dashboard.PNG)
 
 ### Products & Inventory
-![Products](screenshots/Droducts.PNG)
+![Products](screenshots/Products.PNG)
 ![Inventory](screenshots/Inventory.PNG)
 
 ### Sales & Reports
 ![Sales](screenshots/Sales.PNG)
 ![Reports](screenshots/Reports.PNG)
 
-### Settings
+### Purchases 
+![Purchases](screenshots/Purchases.PNG)
+
+### Daily Closing
 ![Daily Closing](screenshots/DailyClosing.PNG)
 
 ### Settings
