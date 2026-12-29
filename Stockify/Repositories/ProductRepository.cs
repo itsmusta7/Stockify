@@ -1,8 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Stockify.Data;
+using Stockify.Helpers;
 using Stockify.Models;
 
 namespace Stockify.Repositories
@@ -13,26 +13,16 @@ namespace Stockify.Repositories
         public int TotalStockQuantity { get; set; }
         public int LowStockCount { get; set; }
         public decimal TotalInventoryValue { get; set; }
+        public decimal TotalInventoryCost { get; set; }
     }
 
     public class ProductRepository
     {
-        private const string SqlDateFormat = "yyyy-MM-dd HH:mm:ss";
-
-        private static DateTime ParseDate(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return DateTime.Now;
-            return DateTime.TryParse(raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
-                ? dt.ToLocalTime()
-                : DateTime.Now;
-        }
-
         public List<Product> GetAll()
         {
             var products = new List<Product>();
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = @"
                 SELECT Id, Name, Sku, Category, PurchasePrice, SalePrice, Quantity, MinStockLevel, CreatedAt
@@ -50,11 +40,11 @@ namespace Stockify.Repositories
                     Name = reader.GetString(1),
                     Sku = reader.GetString(2),
                     Category = reader.GetString(3),
-                    PurchasePrice = Convert.ToDecimal(reader.GetValue(4), CultureInfo.InvariantCulture),
-                    SalePrice = Convert.ToDecimal(reader.GetValue(5), CultureInfo.InvariantCulture),
+                    PurchasePrice = DbValueHelper.ReadDecimal(reader, 4),
+                    SalePrice = DbValueHelper.ReadDecimal(reader, 5),
                     Quantity = reader.GetInt32(6),
                     MinStockLevel = reader.GetInt32(7),
-                    CreatedAt = ParseDate(reader.IsDBNull(8) ? null : reader.GetString(8))
+                    CreatedAt = DbValueHelper.ParseDate(reader.IsDBNull(8) ? null : reader.GetString(8), DateTime.Now)
                 });
             }
 
@@ -63,8 +53,7 @@ namespace Stockify.Repositories
 
         public bool SkuExists(string sku, int? excludeId = null)
         {
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             string sql = excludeId.HasValue
                 ? "SELECT COUNT(1) FROM Products WHERE LOWER(Sku) = LOWER(@Sku) AND Id <> @Id;"
@@ -82,8 +71,7 @@ namespace Stockify.Repositories
 
         public int Add(Product product)
         {
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = @"
                 INSERT INTO Products (Name, Sku, Category, PurchasePrice, SalePrice, Quantity, MinStockLevel, CreatedAt)
@@ -94,11 +82,11 @@ namespace Stockify.Repositories
             command.Parameters.AddWithValue("@Name", product.Name.Trim());
             command.Parameters.AddWithValue("@Sku", product.Sku.Trim());
             command.Parameters.AddWithValue("@Category", string.IsNullOrWhiteSpace(product.Category) ? "General" : product.Category.Trim());
-            command.Parameters.AddWithValue("@PurchasePrice", Convert.ToDouble(product.PurchasePrice, CultureInfo.InvariantCulture));
-            command.Parameters.AddWithValue("@SalePrice", Convert.ToDouble(product.SalePrice, CultureInfo.InvariantCulture));
+            command.Parameters.AddWithValue("@PurchasePrice", DbValueHelper.ToSqlMoney(product.PurchasePrice));
+            command.Parameters.AddWithValue("@SalePrice", DbValueHelper.ToSqlMoney(product.SalePrice));
             command.Parameters.AddWithValue("@Quantity", product.Quantity);
             command.Parameters.AddWithValue("@MinStockLevel", product.MinStockLevel);
-            command.Parameters.AddWithValue("@CreatedAt", product.CreatedAt.ToString(SqlDateFormat, CultureInfo.InvariantCulture));
+            command.Parameters.AddWithValue("@CreatedAt", DbValueHelper.FormatDate(product.CreatedAt));
 
             var result = command.ExecuteScalar();
             return Convert.ToInt32(result);
@@ -106,8 +94,7 @@ namespace Stockify.Repositories
 
         public bool Update(Product product)
         {
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = @"
                 UPDATE Products
@@ -125,8 +112,8 @@ namespace Stockify.Repositories
             command.Parameters.AddWithValue("@Name", product.Name.Trim());
             command.Parameters.AddWithValue("@Sku", product.Sku.Trim());
             command.Parameters.AddWithValue("@Category", string.IsNullOrWhiteSpace(product.Category) ? "General" : product.Category.Trim());
-            command.Parameters.AddWithValue("@PurchasePrice", Convert.ToDouble(product.PurchasePrice, CultureInfo.InvariantCulture));
-            command.Parameters.AddWithValue("@SalePrice", Convert.ToDouble(product.SalePrice, CultureInfo.InvariantCulture));
+            command.Parameters.AddWithValue("@PurchasePrice", DbValueHelper.ToSqlMoney(product.PurchasePrice));
+            command.Parameters.AddWithValue("@SalePrice", DbValueHelper.ToSqlMoney(product.SalePrice));
             command.Parameters.AddWithValue("@Quantity", product.Quantity);
             command.Parameters.AddWithValue("@MinStockLevel", product.MinStockLevel);
 
@@ -135,8 +122,7 @@ namespace Stockify.Repositories
 
         public bool Delete(int id)
         {
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = "DELETE FROM Products WHERE Id = @Id;";
 
@@ -146,12 +132,24 @@ namespace Stockify.Repositories
             return command.ExecuteNonQuery() > 0;
         }
 
+        public bool HasTransactions(int productId)
+        {
+            using var connection = DatabaseInitializer.OpenConnection();
+
+            const string sql = @"
+                SELECT (SELECT COUNT(1) FROM Sales WHERE ProductId = @Id)
+                     + (SELECT COUNT(1) FROM Purchases WHERE ProductId = @Id);";
+
+            using var command = new SqliteCommand(sql, connection);
+            command.Parameters.AddWithValue("@Id", productId);
+            return Convert.ToInt32(command.ExecuteScalar()) > 0;
+        }
+
         public bool AdjustStock(int productId, int newQuantity)
         {
             if (newQuantity < 0) return false;
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = "UPDATE Products SET Quantity = @Quantity WHERE Id = @Id;";
 
@@ -166,15 +164,15 @@ namespace Stockify.Repositories
         {
             var summary = new DashboardSummary();
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = @"
                 SELECT
                     COUNT(*),
                     COALESCE(SUM(Quantity), 0),
                     COALESCE(SUM(CASE WHEN Quantity <= MinStockLevel THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(Quantity * SalePrice), 0)
+                    COALESCE(SUM(Quantity * SalePrice), 0),
+                    COALESCE(SUM(Quantity * PurchasePrice), 0)
                 FROM Products;";
 
             using var command = new SqliteCommand(sql, connection);
@@ -185,7 +183,8 @@ namespace Stockify.Repositories
                 summary.TotalProducts = reader.GetInt32(0);
                 summary.TotalStockQuantity = reader.GetInt32(1);
                 summary.LowStockCount = reader.GetInt32(2);
-                summary.TotalInventoryValue = Convert.ToDecimal(reader.GetValue(3), CultureInfo.InvariantCulture);
+                summary.TotalInventoryValue = DbValueHelper.ReadDecimal(reader, 3);
+                summary.TotalInventoryCost = DbValueHelper.ReadDecimal(reader, 4);
             }
 
             return summary;

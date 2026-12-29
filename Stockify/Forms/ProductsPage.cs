@@ -1,11 +1,11 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Windows.Forms;
-using Guna.UI2.WinForms;
 using Microsoft.Data.Sqlite;
-using Stockify.Data;
+using Stockify.Helpers;
 using Stockify.Models;
 using Stockify.Repositories;
 
@@ -14,28 +14,15 @@ namespace Stockify.Forms
     public partial class ProductsPage : UserControl
     {
         private readonly ProductRepository _productRepository = new ProductRepository();
+        private List<Product> _allProducts = new List<Product>();
         private int? _selectedId;
 
         public ProductsPage()
         {
             InitializeComponent();
+            minStockTextBox.Text = SettingsPage.LoadPreferences().DefaultLowStockLevel.ToString(CultureInfo.InvariantCulture);
             BindEvents();
             LoadProducts();
-        }
-
-        public bool AdjustStock(int productId, int newQuantity)
-        {
-            if (newQuantity < 0) return false;
-
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
-
-            const string sql = "UPDATE Products SET Quantity = @Quantity WHERE Id = @Id;";
-            using var command = new SqliteCommand(sql, connection);
-            command.Parameters.AddWithValue("@Quantity", newQuantity);
-            command.Parameters.AddWithValue("@Id", productId);
-
-            return command.ExecuteNonQuery() > 0;
         }
 
         private void ApplyThemeAndLanguage(SettingsPage.ThemePalette palette, string lang)
@@ -148,7 +135,7 @@ namespace Stockify.Forms
                 _ => "Search by name, SKU, or category..."
             };
 
-            StyleGrid(productsGrid, palette);
+            GridStyleHelper.ApplyStyle(productsGrid, palette);
         }
 
         public void LoadProducts()
@@ -157,12 +144,18 @@ namespace Stockify.Forms
             var palette = SettingsPage.GetThemePalette(prefs.Theme);
             ApplyThemeAndLanguage(palette, prefs.Language);
 
+            _allProducts = _productRepository.GetAll();
+            ApplySearchFilter(prefs.Language);
+        }
+
+        private void ApplySearchFilter(string lang)
+        {
             string query = searchTextBox.Text.Trim().ToLowerInvariant();
-            var items = _productRepository.GetAll();
+            var items = _allProducts;
 
             if (!string.IsNullOrWhiteSpace(query))
             {
-                items = items.Where(p =>
+                items = _allProducts.Where(p =>
                     p.Name.ToLowerInvariant().Contains(query) ||
                     p.Sku.ToLowerInvariant().Contains(query) ||
                     p.Category.ToLowerInvariant().Contains(query)).ToList();
@@ -171,7 +164,7 @@ namespace Stockify.Forms
             productsGrid.DataSource = null;
             productsGrid.AutoGenerateColumns = true;
             productsGrid.DataSource = items;
-            FormatGridColumns(productsGrid, prefs.Language);
+            FormatGridColumns(productsGrid, lang);
             productsGrid.Refresh();
         }
 
@@ -188,11 +181,13 @@ namespace Stockify.Forms
 
             addButton.Click += (_, _) =>
             {
+                string lang = SettingsPage.AppLocalization.CurrentLanguage;
                 if (!ReadProduct(out var product) || product == null) return;
 
                 if (_productRepository.SkuExists(product.Sku))
                 {
-                    MessageBox.Show("A product with this SKU already exists.", "Duplicate SKU", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    string dupMsg = lang == "العربية" ? "يوجد منتج آخر بنفس رمز SKU." : "A product with this SKU already exists.";
+                    MessageBox.Show(dupMsg, "Duplicate SKU", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
@@ -204,19 +199,23 @@ namespace Stockify.Forms
                 }
                 catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
                 {
-                    MessageBox.Show("SKU must be unique.", "Duplicate SKU", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    string dupMsg = lang == "العربية" ? "يجب أن يكون رمز SKU فريداً." : "SKU must be unique.";
+                    MessageBox.Show(dupMsg, "Duplicate SKU", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show($"Failed to add product: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    string errMsg = lang == "العربية" ? $"فشل إضافة المنتج: {ex.Message}" : $"Failed to add product: {ex.Message}";
+                    MessageBox.Show(errMsg, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             };
 
             updateButton.Click += (_, _) =>
             {
+                string lang = SettingsPage.AppLocalization.CurrentLanguage;
                 if (_selectedId == null)
                 {
-                    MessageBox.Show("Select a product from the table first.", "Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    string selMsg = lang == "العربية" ? "اختر منتجاً من الجدول أولاً." : "Select a product from the table first.";
+                    MessageBox.Show(selMsg, "Update", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
@@ -224,7 +223,8 @@ namespace Stockify.Forms
 
                 if (_productRepository.SkuExists(product.Sku, _selectedId.Value))
                 {
-                    MessageBox.Show("Another product already uses this SKU.", "Duplicate SKU", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    string dupMsg = lang == "العربية" ? "منتج آخر يستخدم رمز SKU هذا بالفعل." : "Another product already uses this SKU.";
+                    MessageBox.Show(dupMsg, "Duplicate SKU", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
@@ -233,24 +233,38 @@ namespace Stockify.Forms
                     if (_productRepository.Update(product))
                     {
                         LoadProducts();
-                        MessageBox.Show("Product updated.", "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        string okMsg = lang == "العربية" ? "تم تحديث المنتج بنجاح." : "Product updated.";
+                        MessageBox.Show(okMsg, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     }
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show($"Failed to update product: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    string errMsg = lang == "العربية" ? $"فشل تحديث المنتج: {ex.Message}" : $"Failed to update product: {ex.Message}";
+                    MessageBox.Show(errMsg, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             };
 
             deleteButton.Click += (_, _) =>
             {
+                string lang = SettingsPage.AppLocalization.CurrentLanguage;
                 if (_selectedId == null)
                 {
-                    MessageBox.Show("Select a product from the table first.", "Delete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    string selMsg = lang == "العربية" ? "اختر منتجاً من الجدول أولاً." : "Select a product from the table first.";
+                    MessageBox.Show(selMsg, "Delete", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
-                var result = MessageBox.Show($"Delete '{nameTextBox.Text}'?", "Confirm Delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                if (_productRepository.HasTransactions(_selectedId.Value))
+                {
+                    string linkedMsg = lang == "العربية"
+                        ? "لا يمكن حذف هذا المنتج لوجود فواتير مبيعات أو مشتريات مرتبطة به."
+                        : "Cannot delete this product because it has linked sales or purchase records.";
+                    MessageBox.Show(linkedMsg, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                string confirmMsg = lang == "العربية" ? $"هل تريد حذف '{nameTextBox.Text}'؟" : $"Delete '{nameTextBox.Text}'?";
+                var result = MessageBox.Show(confirmMsg, "Confirm Delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
                 if (result != DialogResult.Yes) return;
 
                 try
@@ -261,14 +275,22 @@ namespace Stockify.Forms
                         LoadProducts();
                     }
                 }
+                catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+                {
+                    string linkedMsg = lang == "العربية"
+                        ? "لا يمكن حذف هذا المنتج لوجود فواتير مبيعات أو مشتريات مرتبطة به."
+                        : "Cannot delete this product because it has linked sales or purchase records.";
+                    MessageBox.Show(linkedMsg, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
                 catch (Exception ex)
                 {
-                    MessageBox.Show($"Failed to delete product: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    string errMsg = lang == "العربية" ? $"فشل حذف المنتج: {ex.Message}" : $"Failed to delete product: {ex.Message}";
+                    MessageBox.Show(errMsg, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             };
 
             clearButton.Click += (_, _) => ClearForm();
-            searchTextBox.TextChanged += (_, _) => LoadProducts();
+            searchTextBox.TextChanged += (_, _) => ApplySearchFilter(SettingsPage.AppLocalization.CurrentLanguage);
         }
 
         private void FillFromRow(DataGridViewRow? row)
@@ -296,9 +318,11 @@ namespace Stockify.Forms
         {
             product = null;
 
+            string lang = SettingsPage.AppLocalization.CurrentLanguage;
             if (string.IsNullOrWhiteSpace(nameTextBox.Text) || string.IsNullOrWhiteSpace(skuTextBox.Text))
             {
-                MessageBox.Show("Please enter Product Name and SKU.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                string msg = lang == "العربية" ? "يرجى إدخال اسم المنتج ورمز SKU." : "Please enter Product Name and SKU.";
+                MessageBox.Show(msg, "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
 
@@ -307,7 +331,10 @@ namespace Stockify.Forms
                 !int.TryParse(qtyTextBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int qty) || qty < 0 ||
                 !int.TryParse(minStockTextBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int minStock) || minStock < 0)
             {
-                MessageBox.Show("Please enter valid non-negative numbers for prices and quantities.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                string msg = lang == "العربية"
+                    ? "يرجى إدخال أرقام صحيحة غير سالبة للأسعار والكميات."
+                    : "Please enter valid non-negative numbers for prices and quantities.";
+                MessageBox.Show(msg, "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
 
@@ -409,39 +436,5 @@ namespace Stockify.Forms
             }
         }
 
-        private void StyleGrid(Guna2DataGridView grid, SettingsPage.ThemePalette palette)
-        {
-            Color selectionBg = palette.Accent;
-
-            grid.BackgroundColor = palette.CardBg;
-            grid.GridColor = palette.BorderColor;
-
-            grid.ColumnHeadersDefaultCellStyle.BackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = palette.TextMuted;
-            grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = palette.TextMuted;
-
-            grid.DefaultCellStyle.BackColor = palette.CardBg;
-            grid.DefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.DefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.DefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.DefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.AlternatingRowsDefaultCellStyle.BackColor = palette.AltRowBg;
-            grid.AlternatingRowsDefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.AlternatingRowsDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.ThemeStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.GridColor = palette.BorderColor;
-            grid.ThemeStyle.HeaderStyle.BackColor = palette.InputBg;
-            grid.ThemeStyle.HeaderStyle.ForeColor = palette.TextMuted;
-            grid.ThemeStyle.RowsStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.RowsStyle.ForeColor = palette.TextPrimary;
-            grid.ThemeStyle.RowsStyle.SelectionBackColor = selectionBg;
-            grid.ThemeStyle.RowsStyle.SelectionForeColor = Color.White;
-        }
     }
 }

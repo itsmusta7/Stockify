@@ -1,10 +1,12 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Windows.Forms;
-using Guna.UI2.WinForms;
+using Stockify.Helpers;
+using Stockify.Models;
 using Stockify.Repositories;
 
 namespace Stockify.Forms
@@ -14,6 +16,11 @@ namespace Stockify.Forms
         private readonly ProductRepository _productRepository = new ProductRepository();
         private readonly SaleRepository _saleRepository = new SaleRepository();
         private readonly PurchaseRepository _purchaseRepository = new PurchaseRepository();
+
+        private List<Sale> _cachedSales = new List<Sale>();
+        private List<Purchase> _cachedPurchases = new List<Purchase>();
+        private List<Product> _cachedLowStock = new List<Product>();
+        private bool _isUpdatingReportTypes;
 
         public ReportsPage()
         {
@@ -39,6 +46,10 @@ namespace Stockify.Forms
             profitValueLabel.Text = SettingsPage.FormatMoney(net);
             profitValueLabel.ForeColor = net >= 0 ? Color.FromArgb(52, 211, 153) : Color.FromArgb(248, 113, 113);
             inventoryValueLabel.Text = SettingsPage.FormatMoney(summary.TotalInventoryValue);
+
+            _cachedSales = _saleRepository.GetAll();
+            _cachedPurchases = _purchaseRepository.GetAll();
+            _cachedLowStock = _productRepository.GetAll().Where(p => p.Quantity <= p.MinStockLevel).ToList();
 
             LoadSelectedReportGrid();
         }
@@ -98,15 +109,31 @@ namespace Stockify.Forms
                 _ => new[] { "Sales Report", "Purchases Report", "Low Stock Report" }
             };
 
-            reportTypeComboBox.Items.Clear();
-            reportTypeComboBox.Items.AddRange(reportOptions);
-            reportTypeComboBox.SelectedIndex = currentIdx;
+            string[] currentItems = reportTypeComboBox.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray();
+            if (!currentItems.SequenceEqual(reportOptions))
+            {
+                _isUpdatingReportTypes = true;
+                try
+                {
+                    reportTypeComboBox.BeginUpdate();
+                    reportTypeComboBox.Items.Clear();
+                    reportTypeComboBox.Items.AddRange(reportOptions.Cast<object>().ToArray());
+                    reportTypeComboBox.SelectedIndex = Math.Min(currentIdx, reportOptions.Length - 1);
+                }
+                finally
+                {
+                    reportTypeComboBox.EndUpdate();
+                    _isUpdatingReportTypes = false;
+                }
+            }
 
-            StyleGrid(reportsGrid, palette);
+            GridStyleHelper.ApplyStyle(reportsGrid, palette);
         }
 
         private void LoadSelectedReportGrid()
         {
+            if (_isUpdatingReportTypes) return;
+
             int selectedIndex = reportTypeComboBox.SelectedIndex;
             string query = searchTextBox.Text.Trim().ToLowerInvariant();
 
@@ -115,7 +142,7 @@ namespace Stockify.Forms
 
             if (selectedIndex == 0)
             {
-                var sales = _saleRepository.GetAll();
+                var sales = _cachedSales;
                 if (!string.IsNullOrWhiteSpace(query))
                 {
                     sales = sales.Where(s =>
@@ -132,10 +159,16 @@ namespace Stockify.Forms
                     Total = SettingsPage.FormatMoney(s.TotalPrice),
                     Date = s.SaleDate.ToString("yyyy-MM-dd HH:mm")
                 }).ToList();
+
+                if (reportsGrid.Columns["Product"] != null) reportsGrid.Columns["Product"].HeaderText = SettingsPage.AppLocalization.T("Product");
+                if (reportsGrid.Columns["Quantity"] != null) reportsGrid.Columns["Quantity"].HeaderText = SettingsPage.AppLocalization.T("Quantity");
+                if (reportsGrid.Columns["UnitPrice"] != null) reportsGrid.Columns["UnitPrice"].HeaderText = SettingsPage.AppLocalization.T("Unit Price");
+                if (reportsGrid.Columns["Total"] != null) reportsGrid.Columns["Total"].HeaderText = SettingsPage.AppLocalization.T("Total");
+                if (reportsGrid.Columns["Date"] != null) reportsGrid.Columns["Date"].HeaderText = SettingsPage.AppLocalization.T("Date");
             }
             else if (selectedIndex == 1)
             {
-                var purchases = _purchaseRepository.GetAll();
+                var purchases = _cachedPurchases;
                 if (!string.IsNullOrWhiteSpace(query))
                 {
                     purchases = purchases.Where(p =>
@@ -152,12 +185,16 @@ namespace Stockify.Forms
                     Total = SettingsPage.FormatMoney(p.TotalCost),
                     Date = p.PurchaseDate.ToString("yyyy-MM-dd HH:mm")
                 }).ToList();
+
+                if (reportsGrid.Columns["Product"] != null) reportsGrid.Columns["Product"].HeaderText = SettingsPage.AppLocalization.T("Product");
+                if (reportsGrid.Columns["Quantity"] != null) reportsGrid.Columns["Quantity"].HeaderText = SettingsPage.AppLocalization.T("Quantity");
+                if (reportsGrid.Columns["UnitCost"] != null) reportsGrid.Columns["UnitCost"].HeaderText = SettingsPage.AppLocalization.T("Unit Cost");
+                if (reportsGrid.Columns["Total"] != null) reportsGrid.Columns["Total"].HeaderText = SettingsPage.AppLocalization.T("Total");
+                if (reportsGrid.Columns["Date"] != null) reportsGrid.Columns["Date"].HeaderText = SettingsPage.AppLocalization.T("Date");
             }
             else
             {
-                var lowStock = _productRepository.GetAll()
-                    .Where(p => p.Quantity <= p.MinStockLevel)
-                    .ToList();
+                var lowStock = _cachedLowStock;
 
                 if (!string.IsNullOrWhiteSpace(query))
                 {
@@ -183,16 +220,29 @@ namespace Stockify.Forms
 
         private void BindEvents()
         {
-            reportTypeComboBox.SelectedIndexChanged += (_, _) => LoadSelectedReportGrid();
-            searchTextBox.TextChanged += (_, _) => LoadSelectedReportGrid();
+            reportTypeComboBox.SelectedIndexChanged += (_, _) => { if (!_isUpdatingReportTypes) LoadSelectedReportGrid(); };
+            searchTextBox.TextChanged += (_, _) => { if (!_isUpdatingReportTypes) LoadSelectedReportGrid(); };
             exportCsvButton.Click += (_, _) => ExportCurrentReportToCsv();
+        }
+
+        private static string EscapeCsvCell(string? value)
+        {
+            string text = value ?? string.Empty;
+            // Guard against Excel CSV formula injection
+            if (text.Length > 0 && (text[0] == '=' || text[0] == '+' || text[0] == '-' || text[0] == '@' || text[0] == '\t' || text[0] == '\r'))
+            {
+                text = "'" + text;
+            }
+            return $"\"{text.Replace("\"", "\"\"")}\"";
         }
 
         private void ExportCurrentReportToCsv()
         {
+            string lang = SettingsPage.AppLocalization.CurrentLanguage;
             if (reportsGrid.Rows.Count == 0)
             {
-                MessageBox.Show("There is no data to export.", "Reports", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string emptyMsg = lang == "العربية" ? "لا توجد بيانات للتصدير." : "There is no data to export.";
+                MessageBox.Show(emptyMsg, "Reports", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -204,53 +254,26 @@ namespace Stockify.Forms
 
             if (sfd.ShowDialog() != DialogResult.OK) return;
 
-            var sb = new StringBuilder();
-            var headers = reportsGrid.Columns.Cast<DataGridViewColumn>().Select(c => $"\"{c.HeaderText}\"");
-            sb.AppendLine(string.Join(",", headers));
-
-            foreach (DataGridViewRow row in reportsGrid.Rows)
+            try
             {
-                var cells = row.Cells.Cast<DataGridViewCell>().Select(c => $"\"{(c.Value?.ToString() ?? "").Replace("\"", "\"\"")}\"");
-                sb.AppendLine(string.Join(",", cells));
+                var sb = new StringBuilder();
+                var headers = reportsGrid.Columns.Cast<DataGridViewColumn>().Select(c => EscapeCsvCell(c.HeaderText));
+                sb.AppendLine(string.Join(",", headers));
+
+                foreach (DataGridViewRow row in reportsGrid.Rows)
+                {
+                    var cells = row.Cells.Cast<DataGridViewCell>().Select(c => EscapeCsvCell(c.Value?.ToString()));
+                    sb.AppendLine(string.Join(",", cells));
+                }
+
+                File.WriteAllText(sfd.FileName, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+                string okMsg = lang == "العربية" ? "تم تصدير التقرير بنجاح!" : "Report exported successfully!";
+                MessageBox.Show(okMsg, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-
-            File.WriteAllText(sfd.FileName, sb.ToString(), Encoding.UTF8);
-            MessageBox.Show("Report exported successfully!", "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-
-        private void StyleGrid(Guna2DataGridView grid, SettingsPage.ThemePalette palette)
-        {
-            Color selectionBg = palette.Accent;
-
-            grid.BackgroundColor = palette.CardBg;
-            grid.GridColor = palette.BorderColor;
-
-            grid.ColumnHeadersDefaultCellStyle.BackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = palette.TextMuted;
-            grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = palette.TextMuted;
-
-            grid.DefaultCellStyle.BackColor = palette.CardBg;
-            grid.DefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.DefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.DefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.DefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.AlternatingRowsDefaultCellStyle.BackColor = palette.AltRowBg;
-            grid.AlternatingRowsDefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.AlternatingRowsDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.ThemeStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.GridColor = palette.BorderColor;
-            grid.ThemeStyle.HeaderStyle.BackColor = palette.InputBg;
-            grid.ThemeStyle.HeaderStyle.ForeColor = palette.TextMuted;
-            grid.ThemeStyle.RowsStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.RowsStyle.ForeColor = palette.TextPrimary;
-            grid.ThemeStyle.RowsStyle.SelectionBackColor = selectionBg;
-            grid.ThemeStyle.RowsStyle.SelectionForeColor = Color.White;
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Export failed: {ex.Message}", "Reports", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
     }
 }

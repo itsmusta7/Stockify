@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Windows.Forms;
-using Guna.UI2.WinForms;
+using Stockify.Helpers;
 using Stockify.Models;
 using Stockify.Repositories;
 
@@ -15,6 +15,7 @@ namespace Stockify.Forms
         private readonly ProductRepository _productRepository = new ProductRepository();
         private readonly PurchaseRepository _purchaseRepository = new PurchaseRepository();
         private List<Product> _products = new List<Product>();
+        private List<Purchase> _allPurchases = new List<Purchase>();
 
         public PurchasesPage()
         {
@@ -37,7 +38,8 @@ namespace Stockify.Forms
             productComboBox.DataSource = _products;
 
             UpdateSelectedProductCost();
-            LoadPurchasesHistory();
+            _allPurchases = _purchaseRepository.GetAll();
+            FilterPurchasesHistory();
         }
 
         private void ApplyThemeAndLanguage(SettingsPage.ThemePalette palette, string lang)
@@ -117,13 +119,13 @@ namespace Stockify.Forms
                 _ => "Search purchases by product or SKU..."
             };
 
-            StyleGrid(purchasesGrid, palette);
+            GridStyleHelper.ApplyStyle(purchasesGrid, palette);
         }
 
-        private void LoadPurchasesHistory()
+        private void FilterPurchasesHistory()
         {
             string query = searchTextBox.Text.Trim().ToLowerInvariant();
-            var purchases = _purchaseRepository.GetAll();
+            var purchases = _allPurchases;
 
             if (!string.IsNullOrWhiteSpace(query))
             {
@@ -145,8 +147,12 @@ namespace Stockify.Forms
                 Date = p.PurchaseDate.ToString("yyyy-MM-dd HH:mm")
             }).ToList();
 
-            if (purchasesGrid.Columns["Id"] != null)
-                purchasesGrid.Columns["Id"].Visible = false;
+            if (purchasesGrid.Columns["Id"] != null) purchasesGrid.Columns["Id"].Visible = false;
+            if (purchasesGrid.Columns["Product"] != null) purchasesGrid.Columns["Product"].HeaderText = SettingsPage.AppLocalization.T("Product");
+            if (purchasesGrid.Columns["Quantity"] != null) purchasesGrid.Columns["Quantity"].HeaderText = SettingsPage.AppLocalization.T("Quantity");
+            if (purchasesGrid.Columns["UnitCost"] != null) purchasesGrid.Columns["UnitCost"].HeaderText = SettingsPage.AppLocalization.T("Unit Cost");
+            if (purchasesGrid.Columns["Total"] != null) purchasesGrid.Columns["Total"].HeaderText = SettingsPage.AppLocalization.T("Total");
+            if (purchasesGrid.Columns["Date"] != null) purchasesGrid.Columns["Date"].HeaderText = SettingsPage.AppLocalization.T("Date");
         }
 
         private void BindEvents()
@@ -154,7 +160,7 @@ namespace Stockify.Forms
             productComboBox.SelectedIndexChanged += (_, _) => UpdateSelectedProductCost();
             qtyTextBox.TextChanged += (_, _) => RecalculateTotal();
             costTextBox.TextChanged += (_, _) => RecalculateTotal();
-            searchTextBox.TextChanged += (_, _) => LoadPurchasesHistory();
+            searchTextBox.TextChanged += (_, _) => FilterPurchasesHistory();
             recordPurchaseButton.Click += (_, _) => RecordPurchase();
             cancelPurchaseButton.Click += (_, _) => CancelSelectedPurchase();
         }
@@ -187,21 +193,25 @@ namespace Stockify.Forms
 
         private void RecordPurchase()
         {
+            string lang = SettingsPage.AppLocalization.CurrentLanguage;
             if (productComboBox.SelectedItem is not Product selectedProduct)
             {
-                MessageBox.Show("Please select a product.", "Purchases", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                string msg = lang == "العربية" ? "يرجى اختيار منتج." : "Please select a product.";
+                MessageBox.Show(msg, "Purchases", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             if (!int.TryParse(qtyTextBox.Text.Trim(), out int qty) || qty <= 0)
             {
-                MessageBox.Show("Enter a valid positive quantity.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                string msg = lang == "العربية" ? "أدخل كمية صحيحة موجبة." : "Enter a valid positive quantity.";
+                MessageBox.Show(msg, "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             if (!decimal.TryParse(costTextBox.Text.Trim().Replace(',', '.'), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal unitCost) || unitCost < 0)
             {
-                MessageBox.Show("Enter a valid unit cost.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                string msg = lang == "العربية" ? "أدخل تكلفة وحدة صحيحة." : "Enter a valid unit cost.";
+                MessageBox.Show(msg, "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -220,7 +230,8 @@ namespace Stockify.Forms
             {
                 qtyTextBox.Text = "1";
                 LoadData();
-                MessageBox.Show("Purchase recorded and stock updated!", "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string okMsg = lang == "العربية" ? "تم تسجيل عملية الشراء وتحديث المخزون!" : "Purchase recorded and stock updated!";
+                MessageBox.Show(okMsg, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             else
             {
@@ -230,60 +241,31 @@ namespace Stockify.Forms
 
         private void CancelSelectedPurchase()
         {
+            string lang = SettingsPage.AppLocalization.CurrentLanguage;
             if (purchasesGrid.CurrentRow?.Cells["Id"]?.Value == null)
             {
-                MessageBox.Show("Select a purchase from the table first.", "Purchases", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string msg = lang == "العربية" ? "اختر عملية شراء من الجدول أولاً." : "Select a purchase from the table first.";
+                MessageBox.Show(msg, "Purchases", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             int purchaseId = Convert.ToInt32(purchasesGrid.CurrentRow.Cells["Id"].Value);
-            var confirm = MessageBox.Show("Cancel this purchase and deduct its quantity from stock?", "Confirm Cancel", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            string confirmMsg = lang == "العربية"
+                ? "هل تريد إلغاء عملية الشراء وخصم كميتها من المخزون؟"
+                : "Cancel this purchase and deduct its quantity from stock?";
+            var confirm = MessageBox.Show(confirmMsg, "Confirm Cancel", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
             if (confirm != DialogResult.Yes) return;
 
             if (_purchaseRepository.CancelPurchase(purchaseId, out string error))
             {
                 LoadData();
-                MessageBox.Show("Purchase cancelled and stock adjusted.", "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string okMsg = lang == "العربية" ? "تم إلغاء الشراء وتعديل المخزون." : "Purchase cancelled and stock adjusted.";
+                MessageBox.Show(okMsg, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             else
             {
                 MessageBox.Show(error, "Cancel Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-        }
-
-        private void StyleGrid(Guna2DataGridView grid, SettingsPage.ThemePalette palette)
-        {
-            Color selectionBg = palette.Accent;
-
-            grid.BackgroundColor = palette.CardBg;
-            grid.GridColor = palette.BorderColor;
-
-            grid.ColumnHeadersDefaultCellStyle.BackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = palette.TextMuted;
-            grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = palette.TextMuted;
-
-            grid.DefaultCellStyle.BackColor = palette.CardBg;
-            grid.DefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.DefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.DefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.DefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.AlternatingRowsDefaultCellStyle.BackColor = palette.AltRowBg;
-            grid.AlternatingRowsDefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.AlternatingRowsDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.ThemeStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.GridColor = palette.BorderColor;
-            grid.ThemeStyle.HeaderStyle.BackColor = palette.InputBg;
-            grid.ThemeStyle.HeaderStyle.ForeColor = palette.TextMuted;
-            grid.ThemeStyle.RowsStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.RowsStyle.ForeColor = palette.TextPrimary;
-            grid.ThemeStyle.RowsStyle.SelectionBackColor = selectionBg;
-            grid.ThemeStyle.RowsStyle.SelectionForeColor = Color.White;
         }
     }
 }

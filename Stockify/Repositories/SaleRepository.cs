@@ -1,30 +1,19 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Stockify.Data;
+using Stockify.Helpers;
 using Stockify.Models;
 
 namespace Stockify.Repositories
 {
     public class SaleRepository
     {
-        private const string SqlDateFormat = "yyyy-MM-dd HH:mm:ss";
-
-        private static DateTime ParseDate(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return DateTime.Now;
-            return DateTime.TryParse(raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
-                ? dt.ToLocalTime()
-                : DateTime.Now;
-        }
-
         public List<Sale> GetAll()
         {
             var sales = new List<Sale>();
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = @"
                 SELECT Id, ProductId, ProductName, Sku, Quantity, UnitPrice, TotalPrice, SaleDate
@@ -43,9 +32,9 @@ namespace Stockify.Repositories
                     ProductName = reader.GetString(2),
                     Sku = reader.GetString(3),
                     Quantity = reader.GetInt32(4),
-                    UnitPrice = Convert.ToDecimal(reader.GetValue(5), CultureInfo.InvariantCulture),
-                    TotalPrice = Convert.ToDecimal(reader.GetValue(6), CultureInfo.InvariantCulture),
-                    SaleDate = ParseDate(reader.IsDBNull(7) ? null : reader.GetString(7))
+                    UnitPrice = DbValueHelper.ReadDecimal(reader, 5),
+                    TotalPrice = DbValueHelper.ReadDecimal(reader, 6),
+                    SaleDate = DbValueHelper.ParseDate(reader.IsDBNull(7) ? null : reader.GetString(7), DateTime.Now)
                 });
             }
 
@@ -56,8 +45,7 @@ namespace Stockify.Repositories
         {
             errorMessage = string.Empty;
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
             using var transaction = connection.BeginTransaction();
 
             try
@@ -67,7 +55,7 @@ namespace Stockify.Repositories
                 checkCmd.Parameters.AddWithValue("@Id", sale.ProductId);
 
                 var stockObj = checkCmd.ExecuteScalar();
-                if (stockObj == null)
+                if (stockObj == null || stockObj == DBNull.Value)
                 {
                     errorMessage = "Product not found.";
                     transaction.Rollback();
@@ -89,17 +77,17 @@ namespace Stockify.Repositories
                 updateCmd.ExecuteNonQuery();
 
                 const string insertSaleSql = @"
-                    INSERT INTO Sales (ProductId, ProductName, Sku, Quantity, UnitPrice, TotalPrice, SaleDate)
-                    VALUES (@ProductId, @ProductName, @Sku, @Quantity, @UnitPrice, @TotalPrice, @SaleDate);";
+                    INSERT INTO Sales (ProductId, ProductName, Sku, Quantity, UnitPrice, TotalPrice, SaleDate, ClosingId)
+                    VALUES (@ProductId, @ProductName, @Sku, @Quantity, @UnitPrice, @TotalPrice, @SaleDate, NULL);";
 
                 using var insertCmd = new SqliteCommand(insertSaleSql, connection, transaction);
                 insertCmd.Parameters.AddWithValue("@ProductId", sale.ProductId);
                 insertCmd.Parameters.AddWithValue("@ProductName", sale.ProductName);
                 insertCmd.Parameters.AddWithValue("@Sku", sale.Sku);
                 insertCmd.Parameters.AddWithValue("@Quantity", sale.Quantity);
-                insertCmd.Parameters.AddWithValue("@UnitPrice", Convert.ToDouble(sale.UnitPrice, CultureInfo.InvariantCulture));
-                insertCmd.Parameters.AddWithValue("@TotalPrice", Convert.ToDouble(sale.TotalPrice, CultureInfo.InvariantCulture));
-                insertCmd.Parameters.AddWithValue("@SaleDate", sale.SaleDate.ToString(SqlDateFormat, CultureInfo.InvariantCulture));
+                insertCmd.Parameters.AddWithValue("@UnitPrice", DbValueHelper.ToSqlMoney(sale.UnitPrice));
+                insertCmd.Parameters.AddWithValue("@TotalPrice", DbValueHelper.ToSqlMoney(sale.TotalPrice));
+                insertCmd.Parameters.AddWithValue("@SaleDate", DbValueHelper.FormatDate(sale.SaleDate));
                 insertCmd.ExecuteNonQuery();
 
                 transaction.Commit();
@@ -117,8 +105,7 @@ namespace Stockify.Repositories
         {
             errorMessage = string.Empty;
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
             using var transaction = connection.BeginTransaction();
 
             try
@@ -141,6 +128,16 @@ namespace Stockify.Repositories
 
                     productId = reader.GetInt32(0);
                     qty = reader.GetInt32(1);
+                }
+
+                const string checkProductSql = "SELECT COUNT(1) FROM Products WHERE Id = @ProductId;";
+                using var checkCmd = new SqliteCommand(checkProductSql, connection, transaction);
+                checkCmd.Parameters.AddWithValue("@ProductId", productId);
+                if (Convert.ToInt32(checkCmd.ExecuteScalar()) == 0)
+                {
+                    errorMessage = "Cannot cancel sale: associated product no longer exists in inventory.";
+                    transaction.Rollback();
+                    return false;
                 }
 
                 const string restoreStockSql = "UPDATE Products SET Quantity = Quantity + @Qty WHERE Id = @ProductId;";
@@ -167,15 +164,14 @@ namespace Stockify.Repositories
 
         public decimal GetTotalSalesAmount()
         {
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = "SELECT COALESCE(SUM(TotalPrice), 0) FROM Sales;";
             using var command = new SqliteCommand(sql, connection);
             var val = command.ExecuteScalar();
             return val == null || val == DBNull.Value
                 ? 0m
-                : Convert.ToDecimal(val, CultureInfo.InvariantCulture);
+                : Math.Round(Convert.ToDecimal(val, System.Globalization.CultureInfo.InvariantCulture), 2, MidpointRounding.AwayFromZero);
         }
     }
 }

@@ -1,8 +1,10 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
-using Guna.UI2.WinForms;
+using Stockify.Helpers;
+using Stockify.Models;
 using Stockify.Repositories;
 
 namespace Stockify.Forms
@@ -10,7 +12,7 @@ namespace Stockify.Forms
     public partial class InventoryPage : UserControl
     {
         private readonly ProductRepository _productRepository = new ProductRepository();
-        private readonly Font _statusBoldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
+        private List<Product> _allProducts = new List<Product>();
         private bool _isUpdatingFilters;
 
         public InventoryPage()
@@ -108,7 +110,7 @@ namespace Stockify.Forms
                 }
             }
 
-            StyleGrid(inventoryGrid, palette);
+            GridStyleHelper.ApplyStyle(inventoryGrid, palette);
         }
 
         public void LoadInventory()
@@ -119,7 +121,15 @@ namespace Stockify.Forms
             var palette = SettingsPage.GetThemePalette(prefs.Theme);
             ApplyThemeAndLanguage(palette, prefs.Language);
 
-            var items = _productRepository.GetAll();
+            _allProducts = _productRepository.GetAll();
+            ApplyFilter(prefs.Language);
+        }
+
+        private void ApplyFilter(string lang)
+        {
+            if (_isUpdatingFilters) return;
+
+            var items = _allProducts;
             string query = searchTextBox.Text.Trim().ToLowerInvariant();
             int filterIndex = filterComboBox.SelectedIndex;
 
@@ -157,29 +167,32 @@ namespace Stockify.Forms
                 Status = p.Quantity <= 0 ? outOfStockText : (p.Quantity <= p.MinStockLevel ? lowStockText : inStockText)
             }).ToList();
 
-            FormatColumns(prefs.Language);
+            FormatColumns(lang);
             ColorizeStatusCells(outOfStockText, lowStockText);
         }
 
         private void BindEvents()
         {
-            searchTextBox.TextChanged += (_, _) => { if (!_isUpdatingFilters) LoadInventory(); };
-            filterComboBox.SelectedIndexChanged += (_, _) => { if (!_isUpdatingFilters) LoadInventory(); };
+            searchTextBox.TextChanged += (_, _) => { if (!_isUpdatingFilters) ApplyFilter(SettingsPage.AppLocalization.CurrentLanguage); };
+            filterComboBox.SelectedIndexChanged += (_, _) => { if (!_isUpdatingFilters) ApplyFilter(SettingsPage.AppLocalization.CurrentLanguage); };
             addStockButton.Click += (_, _) => AdjustSelectedStock(isAdding: true);
             removeStockButton.Click += (_, _) => AdjustSelectedStock(isAdding: false);
         }
 
         private void AdjustSelectedStock(bool isAdding)
         {
+            string lang = SettingsPage.AppLocalization.CurrentLanguage;
             if (inventoryGrid.CurrentRow == null)
             {
-                MessageBox.Show("Select a product from the table first.", "Inventory", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string msg = lang == "العربية" ? "اختر منتجاً من الجدول أولاً." : "Select a product from the table first.";
+                MessageBox.Show(msg, "Inventory", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             if (!int.TryParse(adjustQtyTextBox.Text.Trim(), out int amount) || amount <= 0)
             {
-                MessageBox.Show("Enter a valid positive quantity.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                string msg = lang == "العربية" ? "أدخل كمية صحيحة موجبة." : "Enter a valid positive quantity.";
+                MessageBox.Show(msg, "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -193,7 +206,8 @@ namespace Stockify.Forms
 
             if (newQty < 0)
             {
-                MessageBox.Show("Stock quantity cannot be negative.", "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                string msg = lang == "العربية" ? "لا يمكن أن تكون كمية المخزون سالبة." : "Stock quantity cannot be negative.";
+                MessageBox.Show(msg, "Validation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -267,7 +281,7 @@ namespace Stockify.Forms
                 var status = cell?.Value?.ToString();
                 if (cell == null) continue;
 
-                cell.Style.Font = _statusBoldFont;
+                cell.Style.Font = GridStyleHelper.StatusBoldFont;
 
                 if (status == outOfStockText || status == lowStockText || status == "Out of Stock" || status == "Low Stock")
                 {
@@ -282,54 +296,5 @@ namespace Stockify.Forms
             }
         }
 
-        private void StyleGrid(Guna2DataGridView grid, SettingsPage.ThemePalette palette)
-        {
-            Color selectionBg = palette.Accent;
-
-            grid.AllowUserToAddRows = false;
-            grid.AllowUserToDeleteRows = false;
-            grid.AllowUserToResizeRows = false;
-            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            grid.BackgroundColor = palette.CardBg;
-            grid.BorderStyle = BorderStyle.None;
-            grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-            grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
-            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
-            grid.ColumnHeadersHeight = 38;
-            grid.EnableHeadersVisualStyles = false;
-            grid.GridColor = palette.BorderColor;
-            grid.ReadOnly = true;
-            grid.RowHeadersVisible = false;
-            grid.RowTemplate.Height = 36;
-            grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-            grid.ScrollBars = ScrollBars.Vertical;
-
-            grid.ColumnHeadersDefaultCellStyle.BackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = palette.TextMuted;
-            grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = palette.TextMuted;
-
-            grid.DefaultCellStyle.BackColor = palette.CardBg;
-            grid.DefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.DefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.DefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.DefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.AlternatingRowsDefaultCellStyle.BackColor = palette.AltRowBg;
-            grid.AlternatingRowsDefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.AlternatingRowsDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = Color.White;
-
-            grid.ThemeStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.GridColor = palette.BorderColor;
-            grid.ThemeStyle.HeaderStyle.BackColor = palette.InputBg;
-            grid.ThemeStyle.HeaderStyle.ForeColor = palette.TextMuted;
-            grid.ThemeStyle.RowsStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.RowsStyle.ForeColor = palette.TextPrimary;
-            grid.ThemeStyle.RowsStyle.SelectionBackColor = selectionBg;
-            grid.ThemeStyle.RowsStyle.SelectionForeColor = Color.White;
-        }
     }
 }

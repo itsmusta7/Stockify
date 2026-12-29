@@ -1,30 +1,19 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Globalization;
 using Microsoft.Data.Sqlite;
 using Stockify.Data;
+using Stockify.Helpers;
 using Stockify.Models;
 
 namespace Stockify.Repositories
 {
     public class PurchaseRepository
     {
-        private const string SqlDateFormat = "yyyy-MM-dd HH:mm:ss";
-
-        private static DateTime ParseDate(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return DateTime.Now;
-            return DateTime.TryParse(raw.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt)
-                ? dt.ToLocalTime()
-                : DateTime.Now;
-        }
-
         public List<Purchase> GetAll()
         {
             var purchases = new List<Purchase>();
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = @"
                 SELECT Id, ProductId, ProductName, Sku, Quantity, UnitCost, TotalCost, PurchaseDate
@@ -43,9 +32,9 @@ namespace Stockify.Repositories
                     ProductName = reader.GetString(2),
                     Sku = reader.GetString(3),
                     Quantity = reader.GetInt32(4),
-                    UnitCost = Convert.ToDecimal(reader.GetValue(5), CultureInfo.InvariantCulture),
-                    TotalCost = Convert.ToDecimal(reader.GetValue(6), CultureInfo.InvariantCulture),
-                    PurchaseDate = ParseDate(reader.IsDBNull(7) ? null : reader.GetString(7))
+                    UnitCost = DbValueHelper.ReadDecimal(reader, 5),
+                    TotalCost = DbValueHelper.ReadDecimal(reader, 6),
+                    PurchaseDate = DbValueHelper.ParseDate(reader.IsDBNull(7) ? null : reader.GetString(7), DateTime.Now)
                 });
             }
 
@@ -56,8 +45,7 @@ namespace Stockify.Repositories
         {
             errorMessage = string.Empty;
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
             using var transaction = connection.BeginTransaction();
 
             try
@@ -81,22 +69,22 @@ namespace Stockify.Repositories
 
                 using var updateCmd = new SqliteCommand(updateStockSql, connection, transaction);
                 updateCmd.Parameters.AddWithValue("@Qty", purchase.Quantity);
-                updateCmd.Parameters.AddWithValue("@UnitCost", Convert.ToDouble(purchase.UnitCost, CultureInfo.InvariantCulture));
+                updateCmd.Parameters.AddWithValue("@UnitCost", DbValueHelper.ToSqlMoney(purchase.UnitCost));
                 updateCmd.Parameters.AddWithValue("@Id", purchase.ProductId);
                 updateCmd.ExecuteNonQuery();
 
                 const string insertSql = @"
-                    INSERT INTO Purchases (ProductId, ProductName, Sku, Quantity, UnitCost, TotalCost, PurchaseDate)
-                    VALUES (@ProductId, @ProductName, @Sku, @Quantity, @UnitCost, @TotalCost, @PurchaseDate);";
+                    INSERT INTO Purchases (ProductId, ProductName, Sku, Quantity, UnitCost, TotalCost, PurchaseDate, ClosingId)
+                    VALUES (@ProductId, @ProductName, @Sku, @Quantity, @UnitCost, @TotalCost, @PurchaseDate, NULL);";
 
                 using var insertCmd = new SqliteCommand(insertSql, connection, transaction);
                 insertCmd.Parameters.AddWithValue("@ProductId", purchase.ProductId);
                 insertCmd.Parameters.AddWithValue("@ProductName", purchase.ProductName);
                 insertCmd.Parameters.AddWithValue("@Sku", purchase.Sku);
                 insertCmd.Parameters.AddWithValue("@Quantity", purchase.Quantity);
-                insertCmd.Parameters.AddWithValue("@UnitCost", Convert.ToDouble(purchase.UnitCost, CultureInfo.InvariantCulture));
-                insertCmd.Parameters.AddWithValue("@TotalCost", Convert.ToDouble(purchase.TotalCost, CultureInfo.InvariantCulture));
-                insertCmd.Parameters.AddWithValue("@PurchaseDate", purchase.PurchaseDate.ToString(SqlDateFormat, CultureInfo.InvariantCulture));
+                insertCmd.Parameters.AddWithValue("@UnitCost", DbValueHelper.ToSqlMoney(purchase.UnitCost));
+                insertCmd.Parameters.AddWithValue("@TotalCost", DbValueHelper.ToSqlMoney(purchase.TotalCost));
+                insertCmd.Parameters.AddWithValue("@PurchaseDate", DbValueHelper.FormatDate(purchase.PurchaseDate));
                 insertCmd.ExecuteNonQuery();
 
                 transaction.Commit();
@@ -114,8 +102,7 @@ namespace Stockify.Repositories
         {
             errorMessage = string.Empty;
 
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
             using var transaction = connection.BeginTransaction();
 
             try
@@ -145,7 +132,7 @@ namespace Stockify.Repositories
                 stockCmd.Parameters.AddWithValue("@ProductId", productId);
                 var stockObj = stockCmd.ExecuteScalar();
 
-                if (stockObj == null)
+                if (stockObj == null || stockObj == DBNull.Value)
                 {
                     errorMessage = "Cannot cancel purchase: associated product no longer exists in inventory.";
                     transaction.Rollback();
@@ -184,15 +171,14 @@ namespace Stockify.Repositories
 
         public decimal GetTotalPurchasesAmount()
         {
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
 
             const string sql = "SELECT COALESCE(SUM(TotalCost), 0) FROM Purchases;";
             using var command = new SqliteCommand(sql, connection);
             var val = command.ExecuteScalar();
             return val == null || val == DBNull.Value
                 ? 0m
-                : Convert.ToDecimal(val, CultureInfo.InvariantCulture);
+                : Math.Round(Convert.ToDecimal(val, System.Globalization.CultureInfo.InvariantCulture), 2, MidpointRounding.AwayFromZero);
         }
     }
 }

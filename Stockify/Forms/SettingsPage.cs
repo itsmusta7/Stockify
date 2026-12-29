@@ -17,6 +17,8 @@ namespace Stockify.Forms
         private static readonly string SettingsFilePath =
             Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "stockify_settings.json");
 
+        private static AppPreferences? _cachedPreferences;
+
         public SettingsPage()
         {
             InitializeComponent();
@@ -58,13 +60,20 @@ namespace Stockify.Forms
             dbCard.BorderColor = palette.BorderColor;
 
             prefsTitleLabel.BackColor = palette.CardBg;
+            prefsTitleLabel.ForeColor = palette.TextPrimary;
             dbTitleLabel.BackColor = palette.CardBg;
+            dbTitleLabel.ForeColor = palette.TextPrimary;
             dbPathLabel.BackColor = palette.CardBg;
+            dbPathLabel.ForeColor = palette.TextMuted;
 
             languageLabel.BackColor = palette.CardBg;
+            languageLabel.ForeColor = palette.TextMuted;
             themeLabel.BackColor = palette.CardBg;
+            themeLabel.ForeColor = palette.TextMuted;
             currencyLabel.BackColor = palette.CardBg;
+            currencyLabel.ForeColor = palette.TextMuted;
             lowStockLabel.BackColor = palette.CardBg;
+            lowStockLabel.ForeColor = palette.TextMuted;
 
             lowStockTextBox.FillColor = palette.InputBg;
             lowStockTextBox.ForeColor = palette.TextPrimary;
@@ -196,7 +205,17 @@ namespace Stockify.Forms
                 DefaultLowStockLevel = lowStock
             };
 
-            File.WriteAllText(SettingsFilePath, JsonSerializer.Serialize(prefs, new JsonSerializerOptions { WriteIndented = true }));
+            try
+            {
+                File.WriteAllText(SettingsFilePath, JsonSerializer.Serialize(prefs, new JsonSerializerOptions { WriteIndented = true }));
+                _cachedPreferences = prefs;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Failed to save settings: {ex.Message}", "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
             ApplyLocalization(prefs.Language);
             ApplyPageTheme(prefs.Theme);
             SettingsUpdated?.Invoke();
@@ -240,18 +259,25 @@ namespace Stockify.Forms
 
             if (sfd.ShowDialog() != DialogResult.OK) return;
 
-            SqliteConnection.ClearAllPools();
-            File.Copy(dbPath, sfd.FileName, overwrite: true);
-
-            string done = lang switch
+            try
             {
-                "العربية" => "تم إنشاء النسخة الاحتياطية بنجاح.",
-                "Türkçe" => "Yedek başarıyla oluşturuldu.",
-                "Español" => "Copia de seguridad creada.",
-                "Français" => "Sauvegarde créée avec succès.",
-                _ => "Database backup created."
-            };
-            MessageBox.Show(done, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                SqliteConnection.ClearAllPools();
+                File.Copy(dbPath, sfd.FileName, overwrite: true);
+
+                string done = lang switch
+                {
+                    "العربية" => "تم إنشاء النسخة الاحتياطية بنجاح.",
+                    "Türkçe" => "Yedek başarıyla oluşturuldu.",
+                    "Español" => "Copia de seguridad creada.",
+                    "Français" => "Sauvegarde créée avec succès.",
+                    _ => "Database backup created."
+                };
+                MessageBox.Show(done, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Backup failed: {ex.Message}", "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void RestoreDatabase()
@@ -266,6 +292,17 @@ namespace Stockify.Forms
 
             if (ofd.ShowDialog() != DialogResult.OK) return;
 
+            if (!DatabaseInitializer.IsValidDatabase(ofd.FileName, out string validationError))
+            {
+                string invalidMsg = lang switch
+                {
+                    "العربية" => $"ملف قاعدة البيانات غير صالح:\n{validationError}",
+                    _ => validationError
+                };
+                MessageBox.Show(invalidMsg, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
             string confirmText = lang switch
             {
                 "العربية" => "سيتم استبدال بيانات قاعدة البيانات الحالية بالنسخة المختارة. هل تريد المتابعة؟",
@@ -278,20 +315,54 @@ namespace Stockify.Forms
             if (MessageBox.Show(confirmText, "Stockify", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
 
-            SqliteConnection.ClearAllPools();
-            File.Copy(ofd.FileName, dbPath, overwrite: true);
-            DatabaseInitializer.Initialize();
-            SettingsUpdated?.Invoke();
-
-            string done = lang switch
+            string tempBackup = dbPath + ".restore_bak";
+            bool hadExisting = File.Exists(dbPath);
+            try
             {
-                "العربية" => "تمت استعادة قاعدة البيانات بنجاح.",
-                "Türkçe" => "Veritabanı geri yüklendi.",
-                "Español" => "Base de datos restaurada.",
-                "Français" => "Base de données restaurée.",
-                _ => "Database restored."
-            };
-            MessageBox.Show(done, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                SqliteConnection.ClearAllPools();
+                if (hadExisting)
+                {
+                    File.Copy(dbPath, tempBackup, overwrite: true);
+                }
+
+                File.Copy(ofd.FileName, dbPath, overwrite: true);
+                DatabaseInitializer.Initialize();
+
+                if (File.Exists(tempBackup))
+                {
+                    File.Delete(tempBackup);
+                }
+
+                SettingsUpdated?.Invoke();
+
+                string done = lang switch
+                {
+                    "العربية" => "تمت استعادة قاعدة البيانات بنجاح.",
+                    "Türkçe" => "Veritabanı geri yüklendi.",
+                    "Español" => "Base de datos restaurada.",
+                    "Français" => "Base de données restaurée.",
+                    _ => "Database restored."
+                };
+                MessageBox.Show(done, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    SqliteConnection.ClearAllPools();
+                    if (hadExisting && File.Exists(tempBackup))
+                    {
+                        File.Copy(tempBackup, dbPath, overwrite: true);
+                        File.Delete(tempBackup);
+                    }
+                }
+                catch
+                {
+                    // Best-effort rollback
+                }
+
+                MessageBox.Show($"Restore failed: {ex.Message}", "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void ClearSalesAndPurchases()
@@ -320,26 +391,27 @@ namespace Stockify.Forms
             if (MessageBox.Show(q2, "Stockify", MessageBoxButtons.YesNo, MessageBoxIcon.Stop) != DialogResult.Yes) return;
 
             SqliteConnection.ClearAllPools();
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
             using var tx = connection.BeginTransaction();
 
             try
             {
                 using var cmdSales = new SqliteCommand("DELETE FROM Sales;", connection, tx);
                 using var cmdPurchases = new SqliteCommand("DELETE FROM Purchases;", connection, tx);
+                using var cmdClosings = new SqliteCommand("DELETE FROM DailyClosings;", connection, tx);
                 cmdSales.ExecuteNonQuery();
                 cmdPurchases.ExecuteNonQuery();
+                cmdClosings.ExecuteNonQuery();
                 tx.Commit();
 
                 SettingsUpdated?.Invoke();
                 string done = lang switch
                 {
-                    "العربية" => "تم تنظيف سجلات المبيعات والمشتريات.",
-                    "Türkçe" => "Satış ve alış kayıtları temizlendi.",
-                    "Español" => "Ventas y compras eliminadas.",
-                    "Français" => "Ventes et achats effacés.",
-                    _ => "Sales and Purchases cleared."
+                    "العربية" => "تم تنظيف سجلات المبيعات والمشتريات وإغلاق الأيام.",
+                    "Türkçe" => "Satış, alış ve gün kapanışı kayıtları temizlendi.",
+                    "Español" => "Ventas, compras y cierres eliminados.",
+                    "Français" => "Ventes, achats et clôtures effacés.",
+                    _ => "Sales, Purchases, and Daily Closings cleared."
                 };
                 MessageBox.Show(done, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
@@ -376,18 +448,26 @@ namespace Stockify.Forms
             if (MessageBox.Show(q2, "Stockify", MessageBoxButtons.YesNo, MessageBoxIcon.Stop) != DialogResult.Yes) return;
 
             SqliteConnection.ClearAllPools();
-            using var connection = new SqliteConnection(DatabaseInitializer.ConnectionString);
-            connection.Open();
+            using var connection = DatabaseInitializer.OpenConnection();
             using var tx = connection.BeginTransaction();
 
             try
             {
                 using var cmdSales = new SqliteCommand("DELETE FROM Sales;", connection, tx);
                 using var cmdPurchases = new SqliteCommand("DELETE FROM Purchases;", connection, tx);
+                using var cmdClosings = new SqliteCommand("DELETE FROM DailyClosings;", connection, tx);
                 using var cmdProducts = new SqliteCommand("DELETE FROM Products;", connection, tx);
                 cmdSales.ExecuteNonQuery();
                 cmdPurchases.ExecuteNonQuery();
+                cmdClosings.ExecuteNonQuery();
                 cmdProducts.ExecuteNonQuery();
+
+                using var cmdSeq = new SqliteCommand(
+                    "DELETE FROM sqlite_sequence WHERE name IN ('Products', 'Sales', 'Purchases', 'DailyClosings');",
+                    connection,
+                    tx);
+                cmdSeq.ExecuteNonQuery();
+
                 tx.Commit();
 
                 DatabaseInitializer.Initialize();
@@ -412,12 +492,18 @@ namespace Stockify.Forms
 
         public static AppPreferences LoadPreferences()
         {
+            if (_cachedPreferences != null) return _cachedPreferences;
+
             try
             {
                 if (File.Exists(SettingsFilePath))
                 {
                     var loaded = JsonSerializer.Deserialize<AppPreferences>(File.ReadAllText(SettingsFilePath));
-                    if (loaded != null) return loaded;
+                    if (loaded != null)
+                    {
+                        _cachedPreferences = loaded;
+                        return _cachedPreferences;
+                    }
                 }
             }
             catch
@@ -425,7 +511,8 @@ namespace Stockify.Forms
                 // Fallback
             }
 
-            return new AppPreferences();
+            _cachedPreferences = new AppPreferences();
+            return _cachedPreferences;
         }
 
         public static string FormatMoney(decimal amount)
@@ -723,6 +810,37 @@ namespace Stockify.Forms
                     ("Türkçe", "Out of Stock") => "Stokta Yok",
                     ("Español", "Out of Stock") => "Agotado",
                     ("Français", "Out of Stock") => "Rupture de Stock",
+
+                    // Common Grid Headers
+                    ("العربية", "Product") => "المنتج",
+                    ("Türkçe", "Product") => "Ürün",
+                    ("Español", "Product") => "Producto",
+                    ("Français", "Product") => "Produit",
+
+                    ("العربية", "Quantity") => "الكمية",
+                    ("Türkçe", "Quantity") => "Miktar",
+                    ("Español", "Quantity") => "Cantidad",
+                    ("Français", "Quantity") => "Quantité",
+
+                    ("العربية", "Unit Price") => "سعر الوحدة",
+                    ("Türkçe", "Unit Price") => "Birim Fiyat",
+                    ("Español", "Unit Price") => "Precio Unit.",
+                    ("Français", "Unit Price") => "Prix Unit.",
+
+                    ("العربية", "Unit Cost") => "تكلفة الوحدة",
+                    ("Türkçe", "Unit Cost") => "Birim Maliyet",
+                    ("Español", "Unit Cost") => "Costo Unit.",
+                    ("Français", "Unit Cost") => "Coût Unit.",
+
+                    ("العربية", "Total") => "الإجمالي",
+                    ("Türkçe", "Total") => "Toplam",
+                    ("Español", "Total") => "Total",
+                    ("Français", "Total") => "Total",
+
+                    ("العربية", "Date") => "التاريخ",
+                    ("Türkçe", "Date") => "Tarih",
+                    ("Español", "Date") => "Fecha",
+                    ("Français", "Date") => "Date",
 
                     _ => key
                 };

@@ -4,17 +4,23 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Guna.UI2.WinForms;
+using Stockify.Helpers;
 using Stockify.Repositories;
 
 namespace Stockify.Forms
 {
     public partial class DashboardForm : Form
     {
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool DestroyIcon(IntPtr handle);
+
         private readonly ProductRepository _productRepository = new ProductRepository();
+        private readonly SaleRepository _saleRepository = new SaleRepository();
+        private readonly PurchaseRepository _purchaseRepository = new PurchaseRepository();
         private readonly DailyClosingRepository _dailyClosingRepository = new DailyClosingRepository();
-        private readonly Font _statusBoldFont = new Font("Segoe UI", 9F, FontStyle.Bold);
 
         private ProductsPage? _productsPage;
         private InventoryPage? _inventoryPage;
@@ -61,7 +67,15 @@ namespace Stockify.Forms
                 {
                     using var bitmap = new Bitmap(iconPngPath);
                     IntPtr hIcon = bitmap.GetHicon();
-                    this.Icon = Icon.FromHandle(hIcon);
+                    try
+                    {
+                        using var tempIcon = Icon.FromHandle(hIcon);
+                        this.Icon = (Icon)tempIcon.Clone();
+                    }
+                    finally
+                    {
+                        DestroyIcon(hIcon);
+                    }
                 }
             }
             catch
@@ -262,8 +276,8 @@ namespace Stockify.Forms
             };
             StyleSidebarButtons(palette, activeNavButton);
 
-            ConfigureGridStyle(recentActivityDataGridView, palette);
-            ConfigureGridStyle(inventoryOverviewDataGridView, palette);
+            GridStyleHelper.ApplyStyle(recentActivityDataGridView, palette);
+            GridStyleHelper.ApplyStyle(inventoryOverviewDataGridView, palette);
 
             if (_settingsPage != null) _settingsPage.LoadSettings();
             if (_productsPage != null) _productsPage.LoadProducts();
@@ -368,19 +382,48 @@ namespace Stockify.Forms
                 if (status == lowText || status == "Low Stock")
                 {
                     statusCell.Style.ForeColor = Color.FromArgb(248, 113, 113);
-                    statusCell.Style.Font = _statusBoldFont;
+                    statusCell.Style.Font = GridStyleHelper.StatusBoldFont;
                 }
                 else
                 {
                     statusCell.Style.ForeColor = Color.FromArgb(52, 211, 153);
-                    statusCell.Style.Font = _statusBoldFont;
+                    statusCell.Style.Font = GridStyleHelper.StatusBoldFont;
                 }
             }
 
-            recentActivityDataGridView.DataSource = null;
-            recentActivityDataGridView.AutoGenerateColumns = true;
-            recentActivityDataGridView.DataSource = products.Take(8).Select(p => new
+            var recentSales = _saleRepository.GetAll().Take(8).Select(s => new
             {
+                SortDate = s.SaleDate,
+                Activity = lang switch
+                {
+                    "العربية" => $"بيع {s.ProductName}",
+                    "Türkçe" => $"Satış: {s.ProductName}",
+                    "Español" => $"Venta: {s.ProductName}",
+                    "Français" => $"Vente: {s.ProductName}",
+                    _ => $"Sold {s.ProductName}"
+                },
+                Qty = $"-{s.Quantity}",
+                Date = s.SaleDate.ToString("yyyy-MM-dd HH:mm")
+            });
+
+            var recentPurchases = _purchaseRepository.GetAll().Take(8).Select(p => new
+            {
+                SortDate = p.PurchaseDate,
+                Activity = lang switch
+                {
+                    "العربية" => $"شراء {p.ProductName}",
+                    "Türkçe" => $"Alış: {p.ProductName}",
+                    "Español" => $"Compra: {p.ProductName}",
+                    "Français" => $"Achat: {p.ProductName}",
+                    _ => $"Purchased {p.ProductName}"
+                },
+                Qty = $"+{p.Quantity}",
+                Date = p.PurchaseDate.ToString("yyyy-MM-dd HH:mm")
+            });
+
+            var recentProducts = products.Take(8).Select(p => new
+            {
+                SortDate = p.CreatedAt,
                 Activity = lang switch
                 {
                     "العربية" => $"إضافة {p.Name}",
@@ -391,7 +434,17 @@ namespace Stockify.Forms
                 },
                 Qty = $"+{p.Quantity}",
                 Date = p.CreatedAt.ToString("yyyy-MM-dd HH:mm")
-            }).ToList();
+            });
+
+            recentActivityDataGridView.DataSource = null;
+            recentActivityDataGridView.AutoGenerateColumns = true;
+            recentActivityDataGridView.DataSource = recentSales
+                .Concat(recentPurchases)
+                .Concat(recentProducts)
+                .OrderByDescending(x => x.SortDate)
+                .Take(10)
+                .Select(x => new { x.Activity, x.Qty, x.Date })
+                .ToList();
         }
 
         private void AttachNavigationEvents()
@@ -740,60 +793,18 @@ namespace Stockify.Forms
             _settingsPage.LoadSettings();
         }
 
-        private void ConfigureGridStyle(DataGridView grid, SettingsPage.ThemePalette palette)
+        protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            Color selectionBg = palette.Accent;
-
-            grid.AllowUserToAddRows = false;
-            grid.AllowUserToDeleteRows = false;
-            grid.AllowUserToResizeRows = false;
-            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            grid.BackgroundColor = palette.CardBg;
-            grid.BorderStyle = BorderStyle.None;
-            grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-            grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
-            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.EnableResizing;
-            grid.ColumnHeadersHeight = 38;
-            grid.EnableHeadersVisualStyles = false;
-            grid.GridColor = palette.BorderColor;
-            grid.ReadOnly = true;
-            grid.RowHeadersVisible = false;
-            grid.RowTemplate.Height = 36;
-            grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-            grid.ScrollBars = ScrollBars.Vertical;
-
-            grid.ColumnHeadersDefaultCellStyle.BackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = palette.TextMuted;
-            grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = palette.TextMuted;
-            grid.ColumnHeadersDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-
-            grid.DefaultCellStyle.BackColor = palette.CardBg;
-            grid.DefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.DefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.DefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.DefaultCellStyle.SelectionForeColor = Color.White;
-            grid.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-
-            grid.AlternatingRowsDefaultCellStyle.BackColor = palette.AltRowBg;
-            grid.AlternatingRowsDefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.AlternatingRowsDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            grid.AlternatingRowsDefaultCellStyle.SelectionBackColor = selectionBg;
-            grid.AlternatingRowsDefaultCellStyle.SelectionForeColor = Color.White;
-            grid.AlternatingRowsDefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
-
-            if (grid is Guna2DataGridView gunaGrid)
+            _logoPictureBox?.Image?.Dispose();
+            foreach (var btn in new[]
             {
-                gunaGrid.ThemeStyle.BackColor = palette.CardBg;
-                gunaGrid.ThemeStyle.GridColor = palette.BorderColor;
-                gunaGrid.ThemeStyle.HeaderStyle.BackColor = palette.InputBg;
-                gunaGrid.ThemeStyle.HeaderStyle.ForeColor = palette.TextMuted;
-                gunaGrid.ThemeStyle.RowsStyle.BackColor = palette.CardBg;
-                gunaGrid.ThemeStyle.RowsStyle.ForeColor = palette.TextPrimary;
-                gunaGrid.ThemeStyle.RowsStyle.SelectionBackColor = selectionBg;
-                gunaGrid.ThemeStyle.RowsStyle.SelectionForeColor = Color.White;
+                dashboardButton, productsButton, inventoryButton, salesButton,
+                purchasesButton, reportsButton, dailyClosingsButton, settingsButton
+            })
+            {
+                btn.Image?.Dispose();
             }
+            base.OnFormClosed(e);
         }
     }
 }

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using Guna.UI2.WinForms;
+using Stockify.Helpers;
 using Stockify.Models;
 using Stockify.Repositories;
 
@@ -33,7 +34,14 @@ namespace Stockify.Forms
 
             var current = _closingRepository.GetCurrentDaySummary();
             currentSalesLabel.Text = SettingsPage.FormatMoney(current.TotalSales);
-            currentInfoLabel.Text = $"{current.SalesCount}  |  {SettingsPage.FormatMoney(current.TotalPurchases)}  |  {SettingsPage.FormatMoney(current.NetProfit)}";
+            currentInfoLabel.Text = prefs.Language switch
+            {
+                "العربية" => $"الفواتير: {current.SalesCount}  |  المشتريات: {SettingsPage.FormatMoney(current.TotalPurchases)}  |  الصافي: {SettingsPage.FormatMoney(current.NetProfit)}",
+                "Türkçe" => $"Fatura: {current.SalesCount}  |  Alış: {SettingsPage.FormatMoney(current.TotalPurchases)}  |  Net: {SettingsPage.FormatMoney(current.NetProfit)}",
+                "Español" => $"Facturas: {current.SalesCount}  |  Compras: {SettingsPage.FormatMoney(current.TotalPurchases)}  |  Neto: {SettingsPage.FormatMoney(current.NetProfit)}",
+                "Français" => $"Factures: {current.SalesCount}  |  Achats: {SettingsPage.FormatMoney(current.TotalPurchases)}  |  Net: {SettingsPage.FormatMoney(current.NetProfit)}",
+                _ => $"Invoices: {current.SalesCount}  |  Purchases: {SettingsPage.FormatMoney(current.TotalPurchases)}  |  Net: {SettingsPage.FormatMoney(current.NetProfit)}"
+            };
 
             _allClosings = _closingRepository.GetAllClosings();
             BindGrid();
@@ -66,7 +74,7 @@ namespace Stockify.Forms
             closeDayButton.FillColor = palette.Accent;
             deleteDayButton.FillColor = Color.FromArgb(239, 68, 68);
 
-            StyleGrid(closingsGrid, palette);
+            GridStyleHelper.ApplyStyle(closingsGrid, palette);
         }
 
         private void ApplyLanguage(string lang)
@@ -154,7 +162,7 @@ namespace Stockify.Forms
                 if (row.Cells["NetProfit"] is DataGridViewCell profitCell &&
                     row.Cells["IsNegative"]?.Value is bool isNeg)
                 {
-                    profitCell.Style.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+                    profitCell.Style.Font = GridStyleHelper.StatusBoldFont;
                     profitCell.Style.ForeColor = isNeg ? Color.FromArgb(248, 113, 113) : Color.FromArgb(52, 211, 153);
                 }
             }
@@ -182,15 +190,20 @@ namespace Stockify.Forms
 
             string confirmMsg = lang switch
             {
-                "العربية" => $"هل تريد حذف سجل إغلاق اليوم ({dateText}) مع فواتيره ومشترياته؟",
-                "Türkçe" => $"({dateText}) tarihli gün kapanışı ve işlemleri silinsin mi?",
-                _ => $"Delete closed day ({dateText}) along with its sales and purchases?"
+                "العربية" => $"هل تريد حذف سجل إغلاق اليوم ({dateText}) مع فواتيره ومشترياته واستعادة المخزون؟",
+                "Türkçe" => $"({dateText}) tarihli gün kapanışı ve işlemleri silinip stok geri yüklensin mi?",
+                _ => $"Delete closed day ({dateText}) along with its sales and purchases (restoring stock)?"
             };
 
             if (MessageBox.Show(confirmMsg, "Stockify", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
                 return;
 
-            _closingRepository.DeleteClosing(id);
+            if (!_closingRepository.DeleteClosing(id, out string error))
+            {
+                MessageBox.Show(error, "Stockify", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             LoadData();
             DayClosed?.Invoke();
         }
@@ -231,7 +244,7 @@ namespace Stockify.Forms
             var closing = _allClosings.FirstOrDefault(c => c.Id == id);
             if (closing == null) return;
 
-            var sales = _closingRepository.GetSalesForClosing(closing.StartTime, closing.EndTime);
+            var sales = _closingRepository.GetSalesForClosing(closing);
             var palette = SettingsPage.GetThemePalette(SettingsPage.LoadPreferences().Theme);
 
             using var detailsForm = new Form
@@ -252,7 +265,7 @@ namespace Stockify.Forms
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
                 BorderStyle = BorderStyle.None
             };
-            StyleGrid(grid, palette);
+            GridStyleHelper.ApplyStyle(grid, palette);
 
             grid.DataSource = sales.Select(s => new
             {
@@ -266,27 +279,6 @@ namespace Stockify.Forms
 
             detailsForm.Controls.Add(grid);
             detailsForm.ShowDialog(this);
-        }
-
-        private void StyleGrid(Guna2DataGridView grid, SettingsPage.ThemePalette palette)
-        {
-            grid.ColumnHeadersDefaultCellStyle.BackColor = palette.InputBg;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = palette.TextMuted;
-            grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
-            grid.DefaultCellStyle.BackColor = palette.CardBg;
-            grid.DefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.DefaultCellStyle.SelectionBackColor = palette.Accent;
-            grid.DefaultCellStyle.SelectionForeColor = Color.White;
-            grid.AlternatingRowsDefaultCellStyle.BackColor = palette.AltRowBg;
-            grid.AlternatingRowsDefaultCellStyle.ForeColor = palette.TextPrimary;
-            grid.ThemeStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.GridColor = palette.BorderColor;
-            grid.ThemeStyle.HeaderStyle.BackColor = palette.InputBg;
-            grid.ThemeStyle.HeaderStyle.ForeColor = palette.TextMuted;
-            grid.ThemeStyle.RowsStyle.BackColor = palette.CardBg;
-            grid.ThemeStyle.RowsStyle.ForeColor = palette.TextPrimary;
-            grid.ThemeStyle.RowsStyle.SelectionBackColor = palette.Accent;
-            grid.ThemeStyle.RowsStyle.SelectionForeColor = Color.White;
         }
     }
 }
